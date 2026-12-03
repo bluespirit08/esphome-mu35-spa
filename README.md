@@ -40,6 +40,10 @@ KS-01 panel ──red──► ESP32 ──red──► MU-35
             ◄──────green (tapped)──────
 ```
 
+<img src="docs/images/installation.jpg" width="400">
+
+*The ESP32-C3 and the level shifter on the MU-35 panel connector.*
+
 ## Quick start
 
 1. Build the hardware: ESP32-C3 + BSS138 level shifter, see [docs/hardware.md](docs/hardware.md).

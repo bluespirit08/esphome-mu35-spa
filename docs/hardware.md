@@ -26,6 +26,12 @@ second photo you can see the sensor connector **TEMP / WF / WL** and **LAMP/LED*
 
 ## Wiring
 
+<img src="images/installation.jpg" width="480">
+
+*Reference installation (bench setup): the panel cable enters the MU-35 connector. The red wire is cut,
+and both ends go to the level shifter (small board in the middle) and the ESP32-C3 Super Mini
+(bottom right). The green wire is tapped. The ribbon cable on the left goes to the pumps.*
+
 ```
              KS-01 panel                                   MU-35 board
    yellow GND ───────────────────────────────┬──────────────── GND
