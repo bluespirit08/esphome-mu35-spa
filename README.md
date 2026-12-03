@@ -8,6 +8,10 @@ hot tub, whirlpool, Jacuzzi, ESPHome, Home Assistant.
 
 ![status](https://img.shields.io/badge/status-working%20in%20daily%20use-brightgreen)
 
+| MU-35 main board | KS-01 panel |
+|---|---|
+| <img src="docs/images/mu35-board.jpg" width="320"> | <img src="docs/images/ks01-panel-front.jpg" width="240"> |
+
 ## What it does
 
 - **Control:** power, jets, bubble, ozone, light (off / colour cycle / fixed colour), setpoint 5–40 °C

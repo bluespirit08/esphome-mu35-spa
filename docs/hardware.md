@@ -3,6 +3,19 @@
 > ⚠️ The MU-35 board carries **mains voltage** (pumps, heater ~2 kW). Disconnect the spa from mains
 > before opening it. Work on the low-voltage panel cable only. You do this at your own risk.
 
+## The boards
+
+| KS-01 panel | KS-01 panel PCB (B-20135, J3927A) |
+|---|---|
+| ![KS-01 panel](images/ks01-panel-front.jpg) | ![KS-01 PCB](images/ks01-panel-pcb.jpg) |
+
+| MU-35 main board (NO.141208001, J3928A) | MU-35 sensor inputs and panel cable |
+|---|---|
+| ![MU-35](images/mu35-board.jpg) | ![MU-35 connectors](images/mu35-connectors.jpg) |
+
+The panel cable (yellow, black, red, green) plugs into the MU-35. On the right of the
+second photo you can see the sensor connector **TEMP / WF / WL** and **LAMP/LED**.
+
 ## Parts
 
 | Part | Note |
@@ -28,8 +41,8 @@
 - **Red is cut.** The panel side goes to the ESP RX pin, and the ESP TX pin goes to the MU-35 side.
   Never bridge the red wire while the ESP is connected, because GPIO21 drives it.
 - **Green is not cut**, only tapped. The panel keeps receiving the MU-35 directly.
-- In the reference installation the ESP is powered from the spa electronics. It does not need USB.
-  Updates go over the air (OTA).
+- The ESP is powered from the bus: black +5 V goes to the ESP 5V pin and to the level shifter HV,
+  yellow GND is common to everything. USB is not needed, updates go over the air (OTA).
 - GPIO21 is the boot UART TX of the ESP32-C3. During a reboot a few bytes of ROM output reach the MU-35.
   This was harmless in practice: after a reboot the MU-35 is back to normal within ~20 s.
 
