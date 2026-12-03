@@ -1,0 +1,39 @@
+# Dashboard card (Entities card, native HA elements). Paste via "Edit card -> Code editor".
+# The mode explanation stays visible below the controls.
+type: entities
+title: Spa
+state_color: true
+entities:
+  - entity: input_select.spa_mode
+    name: Mode
+  - entity: sensor.spa_board_state
+    name: State
+  - entity: number.spa_setpoint
+    name: Setpoint
+  - entity: sensor.spa_water_temperature
+    name: Water temperature
+  - entity: binary_sensor.spa_heating
+    name: Heating
+  - entity: binary_sensor.spa_circulation_pump_running
+    name: Pump running
+  - entity: switch.spa_circulation_pump
+  - entity: switch.spa_ozone
+  - entity: switch.spa_jet_1
+    name: Jet
+  - entity: switch.spa_bubble
+  - entity: select.spa_light
+  - entity: switch.spa_power
+  - type: section
+    label: Modes
+  - type: text
+    name: Standby
+    text: 5 °C · pump 00:00 + 12:00, 45 min each
+  - type: text
+    name: Running
+    text: 36 °C · pump continuous · after 4 h Eco
+  - type: text
+    name: Running-Eco
+    text: 35 °C · pump at filter times / heating · after 24 h Standby
+  - type: text
+    name: Afterrun
+    text: 5 °C · pump continuous · after 12 h Standby

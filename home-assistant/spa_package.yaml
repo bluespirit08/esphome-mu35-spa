@@ -1,0 +1,210 @@
+# ═══════════════════════════════════════════════════════════════
+# Home Assistant package: operating modes + frost protection for the spa
+#
+# Install: copy to config/packages/spa_package.yaml and add to configuration.yaml:
+#   homeassistant:
+#     packages: !include_dir_named packages
+#
+# Entity IDs assume the ESPHome example (device "spa-controller", friendly name "Spa").
+# Replace notify.notify with your mobile app notify service.
+#
+# Modes:
+#   Standby      5 C   circulation pump at filter times only (00:00 + 12:00, 45 min each)
+#   Running     36 C   pump continuous         -> after 4 h: Running-Eco
+#   Running-Eco 35 C   pump at filter times (and while heating, done by the ESP)
+#                                              -> after 24 h: Standby
+#   Afterrun     5 C   pump continuous         -> after 12 h: Standby
+#   Ozone: 00:00 + 12:00, 30 min each, only while the pump runs.
+#   Heat demand -> pump on is handled by the ESP itself (works without HA).
+# ═══════════════════════════════════════════════════════════════
+
+input_select:
+  spa_mode:
+    name: Spa mode
+    icon: mdi:hot-tub
+    options:
+      - Standby
+      - Running
+      - Running-Eco
+      - Afterrun
+
+input_boolean:
+  spa_maintenance:
+    name: Spa maintenance (empty)
+    icon: mdi:wrench
+
+automation:
+  - id: spa_mode
+    alias: Spa mode (setpoint, circulation pump, ozone)
+    mode: queued
+    triggers:
+      - trigger: state
+        entity_id: input_select.spa_mode
+        id: mode
+      - trigger: state
+        entity_id: input_select.spa_mode
+        to: Running
+        for: "04:00:00"
+        id: running_end
+      - trigger: state
+        entity_id: input_select.spa_mode
+        to: Afterrun
+        for: "12:00:00"
+        id: afterrun_end
+      - trigger: state
+        entity_id: input_select.spa_mode
+        to: Running-Eco
+        for: "24:00:00"
+        id: eco_end
+      - trigger: time
+        at: ["00:00:00", "00:30:00", "00:45:00", "12:00:00", "12:30:00", "12:45:00"]
+        id: filter_time
+      - trigger: state
+        entity_id: binary_sensor.spa_running
+        to: "on"
+        id: back_on
+    variables:
+      mode: "{{ states('input_select.spa_mode') }}"
+      minute: "{{ now().hour * 60 + now().minute }}"
+      filter_time: "{{ minute < 45 or (720 <= minute < 765) }}"
+      ozone_time: "{{ minute < 30 or (720 <= minute < 750) }}"
+      pump: "{{ mode in ['Running', 'Afterrun'] or filter_time }}"
+      setpoint: "{{ {'Running': 36, 'Running-Eco': 35}.get(mode, 5) }}"
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: running_end
+            sequence:
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.spa_mode
+                data:
+                  option: Running-Eco
+          - conditions:
+              - condition: trigger
+                id: [afterrun_end, eco_end]
+            sequence:
+              - action: input_select.select_option
+                target:
+                  entity_id: input_select.spa_mode
+                data:
+                  option: Standby
+        default:
+          - condition: template
+            value_template: "{{ is_state('binary_sensor.spa_running', 'on') }}"
+          - if:
+              - condition: trigger
+                id: [mode, back_on]
+            then:
+              - action: number.set_value
+                target:
+                  entity_id: number.spa_setpoint
+                data:
+                  value: "{{ setpoint }}"
+          - action: "switch.turn_{{ 'on' if pump else 'off' }}"
+            target:
+              entity_id: switch.spa_circulation_pump
+          - delay: "00:00:02"
+          - action: "switch.turn_{{ 'on' if (ozone_time and pump) else 'off' }}"
+            target:
+              entity_id: switch.spa_ozone
+
+  # With water inside the spa must stay ON (frost protection of the MU-35).
+  - id: spa_frost_off
+    alias: Spa frost protection - switched off without maintenance
+    mode: restart
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.spa_running
+        to: "off"
+        for: "00:02:00"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.spa_maintenance
+        state: "off"
+    actions:
+      - action: notify.notify
+        data:
+          title: Spa is OFF - frost risk
+          message: >-
+            The spa has been off for 2 minutes. With water inside it must stay on.
+            Without reaction HA switches it back on in 30 minutes.
+          data:
+            actions:
+              - action: SPA_ON
+                title: Switch on
+              - action: SPA_MAINTENANCE
+                title: It's empty (maintenance)
+      - delay: "00:30:00"
+      - condition: state
+        entity_id: input_boolean.spa_maintenance
+        state: "off"
+      - condition: state
+        entity_id: binary_sensor.spa_running
+        state: "off"
+      - action: switch.turn_on
+        target:
+          entity_id: switch.spa_power
+
+  - id: spa_frost_buttons
+    alias: Spa frost protection - push answer
+    mode: queued
+    triggers:
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: SPA_ON
+        id: "on"
+      - trigger: event
+        event_type: mobile_app_notification_action
+        event_data:
+          action: SPA_MAINTENANCE
+        id: maintenance
+    actions:
+      - choose:
+          - conditions:
+              - condition: trigger
+                id: "on"
+            sequence:
+              - action: switch.turn_on
+                target:
+                  entity_id: switch.spa_power
+          - conditions:
+              - condition: trigger
+                id: maintenance
+            sequence:
+              - action: input_boolean.turn_on
+                target:
+                  entity_id: input_boolean.spa_maintenance
+
+  - id: spa_maintenance_end
+    alias: Spa maintenance ends when switched on
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.spa_running
+        to: "on"
+        for: "00:01:00"
+    conditions:
+      - condition: state
+        entity_id: input_boolean.spa_maintenance
+        state: "on"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.spa_maintenance
+
+  - id: spa_esp_offline
+    alias: Spa controller offline
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.spa_running
+        to: unavailable
+        for: "00:10:00"
+    actions:
+      - action: notify.notify
+        data:
+          title: Spa controller offline
+          message: >-
+            The spa ESP has not been reachable for 10 minutes. The red wire to the
+            MU-35 runs through it - please check (frost protection).

@@ -1,0 +1,236 @@
+# ═══════════════════════════════════════════════════════════════
+# ESPHome example: MU-35 spa board + KS-01 panel, controlled from Home Assistant
+#
+# Wiring (see docs/hardware.md):
+#   red   (panel -> MU-35): CUT. Panel side -> GPIO20 (RX), MU-35 side <- GPIO21 (TX)
+#   green (MU-35 -> panel): NOT cut, only tapped -> GPIO4 (RX, inverted)
+#   5 V levels -> use a level shifter (e.g. BSS138), the ESP32-C3 is not 5 V tolerant.
+# ═══════════════════════════════════════════════════════════════
+
+substitutions:
+  name: spa-controller
+  friendly_name: Spa
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+
+external_components:
+  - source: github://bluespirit08/esphome-mu35-spa
+    components: [mu35_spa]
+
+esp32:
+  variant: esp32c3
+  framework:
+    type: esp-idf
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret spa_api_key
+
+ota:
+  - platform: esphome
+    password: !secret spa_ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+status_led:
+  pin:
+    number: GPIO8
+    inverted: true
+
+# ── RED: interrupt mirror panel -> MU-35 (uses UART1) ─────────────
+mu35_spa:
+  id: spa
+  panel_rx_pin: 20
+  board_tx_pin: 21
+  jet_max_minutes: 59      # jet pump max. continuous run time
+  ozone_max_minutes: 30    # ozone max. continuous run time
+  pump_overrun_minutes: 2  # circulation pump run-on after heating
+
+# ── GREEN: listen only, MU-35 -> panel (gets UART0) ───────────────
+# Telegram: 55 55 AB 15 7B G5 G6 G7 G8 G9 FF FF FF FF FF
+#   G7 = water temperature, encoded: T = NOT(rotate_left_1(G7))
+#   G8 = FF in status telegrams (every ~18 s an extra telegram with G8 != FF -> ignored)
+#   G9 = state of the MU-35 (see docs/protocol.md)
+uart:
+  - id: uart_green
+    rx_pin:
+      number: GPIO4
+      inverted: true
+    baud_rate: 10417
+    debug:
+      direction: RX
+      dummy_receiver: true
+      after:
+        timeout: 5ms
+      sequence:
+        - lambda: |-
+            static uint8_t h0 = 0, h1 = 0, g[7];
+            static int pos = -1;
+            static uint8_t c7 = 0, c9 = 0, p7 = 0, p9 = 0;
+            static int n7 = 0, n9 = 0;
+            for (auto b : bytes) {
+              if (pos >= 0) {
+                g[pos++] = b;
+              } else if (h0 == 0x55 && h1 == 0x55 && b == 0xAB) {
+                pos = 0;
+              }
+              h0 = h1;
+              h1 = b;
+              if (pos == 7) {
+                pos = -1;
+                // status telegrams only, each value must arrive 3x in a row
+                if (g[0] != 0x15 || g[1] != 0x7B || g[5] != 0xFF) continue;
+                if (g[4] == c7) { if (n7 < 3) n7++; } else { c7 = g[4]; n7 = 1; }
+                if (g[6] == c9) { if (n9 < 3) n9++; } else { c9 = g[6]; n9 = 1; }
+                if (n7 == 3 && c7 != p7) {
+                  p7 = c7;
+                  uint8_t t = (uint8_t) ~((uint8_t) ((c7 << 1) | (c7 >> 7)));
+                  if (t <= 60) id(water_temp).publish_state(t);
+                  else ESP_LOGW("green", "G7 %02X -> %u C implausible, ignored", c7, t);
+                }
+                if (n9 == 3 && c9 != p9) {
+                  p9 = c9;
+                  id(heating).publish_state(c9 == 0x81);
+                  const char *z;
+                  switch (c9) {
+                    case 0x81: z = "Heating"; break;
+                    case 0x99: z = "Ready"; break;
+                    case 0xC9: z = "Heat demand, no flow"; break;
+                    case 0x8F: z = "Heat demand, pump on, no flow"; break;
+                    case 0x9F: z = "No flow"; break;
+                    case 0xD9: z = "No water / standby"; break;
+                    case 0x89: z = "Starting"; break;
+                    case 0x19:
+                    case 0x59: z = "Temperature sensor error"; break;
+                    default: z = "Unknown"; break;
+                  }
+                  id(board_state).publish_state(z);
+                  ESP_LOGI("green", "G9 %02X: %s", c9, z);
+                  id(spa).set_heat_demand((c9 & 0x90) == 0x80);
+                }
+              }
+            }
+
+# ── Controls ───────────────────────────────────────────────────────
+switch:
+  - platform: template
+    name: "Power"
+    icon: mdi:power
+    lambda: 'return id(spa).get_power();'
+    turn_on_action:
+      - lambda: 'id(spa).set_power(true);'
+    turn_off_action:
+      - lambda: 'id(spa).set_power(false);'
+  - platform: template
+    name: "Circulation pump"
+    icon: mdi:pump
+    lambda: 'return id(spa).get_r0_bit(0x20);'
+    turn_on_action:
+      - lambda: 'id(spa).set_r0_bit(0x20, true);'
+    turn_off_action:
+      - lambda: 'id(spa).set_r0_bit(0x20, false);'
+  - platform: template
+    name: "Jet 1"
+    icon: mdi:fan
+    lambda: 'return id(spa).get_r0_bit(0x02);'
+    turn_on_action:
+      - lambda: 'id(spa).set_r0_bit(0x02, true);'
+    turn_off_action:
+      - lambda: 'id(spa).set_r0_bit(0x02, false);'
+  # Jet 2 / Jet 3: bits 0x04 / 0x08 - add if your spa has them
+  - platform: template
+    name: "Bubble"
+    icon: mdi:chart-bubble
+    lambda: 'return id(spa).get_r0_bit(0x10);'
+    turn_on_action:
+      - lambda: 'id(spa).set_r0_bit(0x10, true);'
+    turn_off_action:
+      - lambda: 'id(spa).set_r0_bit(0x10, false);'
+  - platform: template
+    name: "Ozone"
+    icon: mdi:weather-windy
+    lambda: 'return id(spa).get_r1_bit(0x02);'
+    turn_on_action:
+      - lambda: 'id(spa).set_r1_bits(0x02, 0x02);'
+    turn_off_action:
+      - lambda: 'id(spa).set_r1_bits(0x02, 0x00);'
+
+select:
+  - platform: template
+    name: "Light"
+    id: light_mode
+    icon: mdi:lightbulb
+    options: ["Off", "Colour cycle", "Fixed colour"]
+    set_action:
+      - lambda: |-
+          if (x == "Colour cycle") id(spa).set_r1_bits(0x05, 0x05);
+          else if (x == "Fixed colour") id(spa).set_r1_bits(0x05, 0x01);
+          else id(spa).set_r1_bits(0x05, 0x00);
+
+number:
+  - platform: template
+    name: "Setpoint"
+    id: setpoint
+    unit_of_measurement: "°C"
+    device_class: temperature
+    min_value: 5
+    max_value: 40
+    step: 1
+    mode: box
+    set_action:
+      - lambda: 'id(spa).set_setpoint(x);'
+
+# publish light and setpoint only on change (panel changes are adopted)
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          static const char *const names[] = {"Off", "Colour cycle", "Fixed colour"};
+          static int last_l = -1;
+          static float last_s = NAN;
+          int l = id(spa).get_light();
+          if (l != last_l) { last_l = l; id(light_mode).publish_state(names[l]); }
+          float s = id(spa).get_setpoint();
+          if (!std::isnan(s) && s != last_s) { last_s = s; id(setpoint).publish_state(s); }
+
+binary_sensor:
+  - platform: template
+    name: "Running"
+    lambda: 'return id(spa).is_running();'
+  - platform: template
+    name: "Heating"
+    id: heating
+  - platform: template
+    name: "Circulation pump running"
+    icon: mdi:pump
+    lambda: 'return id(spa).pump_running();'
+  - platform: template
+    name: "Panel missing (standalone)"
+    entity_category: diagnostic
+    lambda: 'return id(spa).is_standalone();'
+
+text_sensor:
+  - platform: template
+    name: "Board state"
+    id: board_state
+    icon: mdi:hot-tub
+
+sensor:
+  - platform: template
+    name: "Water temperature"
+    id: water_temp
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+  - platform: wifi_signal
+    name: "WiFi signal"
+    update_interval: 60s
